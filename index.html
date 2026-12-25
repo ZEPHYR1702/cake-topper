@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cake topper maker</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; display: flex; flex-wrap: wrap; gap: 24px; padding: 24px; }
+  aside { flex: 1 1 260px; max-width: 320px; display: grid; gap: 12px; align-content: start; }
+  label { display: grid; gap: 4px; }
+  textarea, input, button { font: inherit; }
+  main { flex: 3 1 320px; }
+  svg { width: 100%; height: 75vh; background: #f6e3e8; fill: #b8860b; }
+</style>
+<aside>
+  <label>Text (one line per row)<textarea id="text" rows="3">Happy
+Birthday</textarea></label>
+  <label>Your own font (.ttf, .otf, .woff)<input id="font" type="file" accept=".ttf,.otf,.woff"></label>
+  <label>Text width (mm)<input id="width" type="number" value="140"></label>
+  <label>Extra boldness (mm)<input id="bold" type="number" value="0.4" step="0.1"></label>
+  <label>Letter spacing (% of font size)<input id="spacing" type="number" value="-2"></label>
+  <label>Line overlap (bigger sits tighter)<input id="overlap" type="number" value="8" min="1"></label>
+  <label>Line stagger (mm)<input id="stagger" type="number" value="10"></label>
+  <label>Thickness (mm)<input id="thick" type="number" value="2.4" step="0.2"></label>
+  <label>Stick length (mm)<input id="stick" type="number" value="80"></label>
+  <label>Stick left/right (mm)<input id="offset" type="number" value="0"></label>
+  <button id="download">Download STL</button>
+  <output id="status">Loading…</output>
+</aside>
+<main><svg id="preview"></svg></main>
+<script type="module" src="/src/main.ts"></script>

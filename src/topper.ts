@@ -1,0 +1,163 @@
+import type { Font } from 'opentype.js';
+import type { CrossSection, ManifoldToplevel } from 'manifold-3d';
+ 
+type Vec = [number, number];
+type Ring = Vec[];
+ 
+export interface Options {
+  text: string; width: number; bold: number; spacing: number;
+  overlap: number; stagger: number; stick: number; offset: number;
+}
+ 
+const SIZE = 100;       // working font size before scaling to mm
+const OVERLAP = 1;      // mm that joined parts sink into each other
+const SNAP = 4;         // gaps up to this (mm): slide the part; larger: add a bridge
+const BRIDGE = 2;       // bridge width, mm
+const STICK = 5;        // stick width, mm
+ 
+// One glyph outline -> polygon rings (font y points down, so flip it)
+function glyphRings(font: Font, ch: string, x: number, y: number): Ring[] {
+  const rings: Ring[] = [];
+  let ring: Ring = [];
+  let last: Vec = [0, 0];
+  const push = (px: number, py: number) => { last = [px, py]; ring.push([px, -py]); };
+  const close = () => { if (ring.length > 2) rings.push(ring); ring = []; };
+  for (const c of font.charToGlyph(ch).getPath(x, y, SIZE).commands) {
+    if (c.type === 'M') { close(); push(c.x, c.y); }
+    else if (c.type === 'L') push(c.x, c.y);
+    else if (c.type === 'Z') close();
+    else {
+      const [x0, y0] = last;
+      for (let i = 1; i <= 8; i++) {
+        const t = i / 8, u = 1 - t;
+        if (c.type === 'Q') {
+          push(u*u*x0 + 2*u*t*c.x1 + t*t*c.x, u*u*y0 + 2*u*t*c.y1 + t*t*c.y);
+        } else {
+          push(u*u*u*x0 + 3*u*u*t*c.x1 + 3*u*t*t*c.x2 + t*t*t*c.x,
+               u*u*u*y0 + 3*u*u*t*c.y1 + 3*u*t*t*c.y2 + t*t*t*c.y);
+        }
+      }
+    }
+  }
+  close();
+  return rings;
+}
+ 
+// lines -> glyphs -> rings, every line centred on x = 0
+function layout(font: Font, o: Options): Ring[][][] {
+  const scale = SIZE / font.unitsPerEm;
+  return o.text.split('\n').filter(l => l.trim()).map(text => {
+    const placed: { ch: string; x: number }[] = [];
+    let x = 0;
+    let prev: ReturnType<Font['charToGlyph']> | undefined;
+    for (const ch of text.trim()) {
+      const g = font.charToGlyph(ch);
+      if (prev) x += font.getKerningValue(prev, g) * scale + (o.spacing / 100) * SIZE;
+      placed.push({ ch, x });
+      x += (g.advanceWidth ?? 0) * scale;
+      prev = g;
+    }
+    return placed.map(p => glyphRings(font, p.ch, p.x - x / 2, 0)).filter(r => r.length);
+  }).filter(line => line.length);
+}
+ 
+// Closest pair of points between two shapes
+function closest(a: Ring[], b: Ring[]) {
+  let best = Infinity, p: Vec = [0, 0], q: Vec = [0, 0];
+  const scan = (from: Ring[], to: Ring[], flip: boolean) => {
+    for (const r of from) for (const v of r) for (const s of to) for (let i = 0; i < s.length; i++) {
+      const u = s[i], w = s[(i + 1) % s.length];
+      const dx = w[0] - u[0], dy = w[1] - u[1];
+      const t = Math.max(0, Math.min(1, ((v[0]-u[0])*dx + (v[1]-u[1])*dy) / (dx*dx + dy*dy || 1)));
+      const cx = u[0] + t*dx, cy = u[1] + t*dy;
+      const d = (cx-v[0])**2 + (cy-v[1])**2;
+      if (d < best) { best = d; p = flip ? [cx, cy] : v; q = flip ? v : [cx, cy]; }
+    }
+  };
+  scan(a, b, false); // p is on a, q is on b
+  scan(b, a, true);
+  return { d: Math.sqrt(best), p, q };
+}
+ 
+// Keep attaching loose islands to the biggest part until only one piece is left
+function connect({ CrossSection }: ManifoldToplevel, shape: CrossSection) {
+  let joined = 0;
+  for (; joined < 200; joined++) {
+    const [main, ...rest] = shape.decompose()
+      .filter(s => s.area() > 0.3)
+      .sort((a, b) => b.area() - a.area());
+    if (!rest.length) return { shape: main, joined };
+    const mainRings = main.toPolygons() as Ring[];
+    const gaps = rest.map(s => closest(s.toPolygons() as Ring[], mainRings));
+    const i = gaps.reduce((m, g, k) => (g.d < gaps[m].d ? k : m), 0);
+    const { d, p, q } = gaps[i];
+    const parts = [main, ...rest];
+    if (d < 0.01) {
+      parts.push(CrossSection.circle(BRIDGE / 2, 24).translate(p));
+    } else {
+      const ux = (q[0] - p[0]) / d, uy = (q[1] - p[1]) / d;
+      if (d <= SNAP) {
+        parts[i + 1] = rest[i].translate([ux * (d + OVERLAP), uy * (d + OVERLAP)]);
+      } else {
+        const nx = -uy * BRIDGE / 2, ny = ux * BRIDGE / 2;
+        const a: Vec = [p[0] - ux*OVERLAP, p[1] - uy*OVERLAP];
+        const b: Vec = [q[0] + ux*OVERLAP, q[1] + uy*OVERLAP];
+        parts.push(CrossSection.ofPolygons([[
+          [a[0]+nx, a[1]+ny], [b[0]+nx, b[1]+ny], [b[0]-nx, b[1]-ny], [a[0]-nx, a[1]-ny],
+        ]], 'NonZero'));
+      }
+    }
+    shape = CrossSection.union(parts);
+  }
+  throw new Error('Could not join every part. Try tighter spacing.');
+}
+ 
+// Raise a line from below until it bites into the text above it
+function tuckUnder(above: CrossSection, line: CrossSection, overlap: number) {
+  const a = above.bounds(), b = line.bounds();
+  const start = a.min[1] - b.max[1];
+  for (let dy = start; dy < a.max[1] - b.min[1]; dy += 0.25) {
+    const moved = line.translate([0, dy]);
+    const hit = above.intersect(moved);
+    const area = hit.area();
+    hit.delete();
+    if (area >= overlap) return moved;
+    moved.delete();
+  }
+  return line.translate([0, start]); // they never meet: connect() adds a bridge
+}
+ 
+export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
+  const { CrossSection } = wasm;
+  const lines = layout(font, o);
+  if (!lines.length) throw new Error('Type some text first.');
+  const xs = lines.flat(3).map(v => v[0]);
+  const k = o.width / (Math.max(...xs) - Math.min(...xs));
+  let joined = 0;
+  let text: CrossSection | undefined;
+  for (const [row, glyphs] of lines.entries()) {
+    const raw = CrossSection.union(glyphs.map(g => CrossSection.ofPolygons(
+      g.map(r => r.map(([x, y]): Vec => [x * k, y * k])), 'NonZero')))
+      .offset(o.bold, 'Round', 2, 24)
+      .simplify(0.05);
+    const own = connect(wasm, raw); // dots and loose letters stay with their own line
+    joined += own.joined;
+    const line = own.shape.translate([(row % 2 ? 0.5 : -0.5) * o.stagger, 0]);
+    text = text ? text.add(tuckUnder(text, line, o.overlap)) : line;
+  }
+  const shape = text!;
+ 
+  const b = shape.bounds();
+  const cx = (b.min[0] + b.max[0]) / 2 + o.offset;
+  const l = cx - STICK / 2, r = cx + STICK / 2;
+  const strip = shape.intersect(CrossSection.ofPolygons(
+    [[[l, b.min[1]-1], [r, b.min[1]-1], [r, b.max[1]+1], [l, b.max[1]+1]]], 'NonZero'));
+  const top = strip.isEmpty() ? (b.min[1] + b.max[1]) / 2 : strip.bounds().min[1] + 2;
+  const end = b.min[1] - o.stick;
+  const stick = CrossSection.ofPolygons(
+    [[[l, top], [l, end + 10], [cx, end], [r, end + 10], [r, top]]], 'NonZero');
+ 
+  const done = connect(wasm, shape.add(stick));
+  return { shape: done.shape, joined: joined + done.joined };
+}
+ 
