@@ -8,6 +8,7 @@ export interface Options {
   text: string; width: number; bold: number; spacing: number;
   overlap: number; stagger: number; stick: number; offset: number;
   shape: string; side: string; shapeSize: number; nudge: number; outline: boolean;
+  sizes: number[]; // % per line
 }
  
 const SIZE = 100;       // working font size before scaling to mm
@@ -183,8 +184,9 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
   let text: CrossSection | undefined;
   let first: CrossSection | undefined;
   for (const [row, glyphs] of lines.entries()) {
+    const s = k * (o.sizes[row] || 100) / 100;
     const raw = CrossSection.union(glyphs.map(g => CrossSection.ofPolygons(
-      g.map(r => r.map(([x, y]): Vec => [x * k, y * k])), 'NonZero')))
+      g.map(r => r.map(([x, y]): Vec => [x * s, y * s])), 'NonZero')))
       .offset(o.bold, 'Round', 2, 24)
       .simplify(0.05);
     const own = connect(wasm, raw); // dots and loose letters stay with their own line
@@ -198,15 +200,24 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
   const b = shape.bounds();
   const cx = (b.min[0] + b.max[0]) / 2 + o.offset;
   const l = cx - STICK / 2, r = cx + STICK / 2;
-  const strip = shape.intersect(CrossSection.ofPolygons(
-    [[[l, b.min[1]-1], [r, b.min[1]-1], [r, b.max[1]+1], [l, b.max[1]+1]]], 'NonZero'));
-  const top = strip.isEmpty() ? (b.min[1] + b.max[1]) / 2 : strip.bounds().min[1] + 2;
   const end = b.min[1] - o.stick;
-  const stick = CrossSection.ofPolygons(
-    [[[l, top], [l, end + 10], [cx, end], [r, end + 10], [r, top]]], 'NonZero');
+  const stickTo = (y: number) => CrossSection.ofPolygons(
+    [[[l, y], [l, end + 10], [cx, end], [r, end + 10], [r, y]]], 'NonZero');
+  const held = (s: CrossSection) => {
+    const hit = shape.intersect(s);
+    const area = hit.area();
+    hit.delete();
+    return area;
+  };
+  // raise the stick until it shares a solid patch with the lettering, not just a tail tip
+  let top = b.min[1];
+  let stick = stickTo(top);
+  while (top < b.max[1] && held(stick) < 45) {
+    stick.delete();
+    stick = stickTo(top += 0.5);
+  }
  
   const decor = decorate(wasm, shape, first!, o);
   const done = connect(wasm, CrossSection.union([shape, stick, ...decor]));
   return { shape: done.shape, joined: joined + done.joined };
 }
- 

@@ -23,6 +23,7 @@ async function start() {
           spacing: num('spacing'), overlap: num('overlap'), stagger: num('stagger'), stick: num('stick'), offset: num('offset'),
           shape: $('shape').value, side: $('side').value, shapeSize: num('shapeSize'),
           nudge: num('nudge'), outline: $('outline').checked,
+          sizes: [...document.querySelectorAll<HTMLInputElement>('#sizes input')].map(i => Number(i.value)),
         });
         const { min, max } = result.shape.bounds();
         const w = max[0] - min[0], h = max[1] - min[1];
@@ -37,6 +38,23 @@ async function start() {
         status.value = (e as Error).message;
       }
     }, 20);
+  }
+ 
+  // One size box per non-empty line, keeping values already typed
+  function syncSizes() {
+    const box = $<HTMLDivElement>('sizes');
+    const old = [...box.querySelectorAll('input')].map(i => i.value);
+    box.replaceChildren(...$('text').value.split('\n').filter(l => l.trim()).map((line, i) => {
+      const label = document.createElement('label');
+      label.textContent = `Size of “${line.trim()}” (%)`;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '20';
+      input.step = '5';
+      input.value = old[i] ?? '100';
+      label.append(input);
+      return label;
+    }));
   }
  
   function download() {
@@ -58,7 +76,9 @@ async function start() {
     URL.revokeObjectURL(link.href);
   }
  
-  document.querySelectorAll('aside input, textarea, select').forEach(el => el.addEventListener('change', update));
+  $('text').addEventListener('change', syncSizes);
+  document.querySelector('aside')!.addEventListener('change', update);
+  syncSizes();
   $('font').addEventListener('change', async () => {
     const file = $('font').files?.[0];
     if (!file) return;
