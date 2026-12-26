@@ -21,6 +21,8 @@ async function start() {
         result = buildTopper(wasm, font, {
           text: $('text').value, width: num('width'), bold: num('bold'),
           spacing: num('spacing'), overlap: num('overlap'), stagger: num('stagger'), stick: num('stick'), offset: num('offset'),
+          shape: $('shape').value, side: $('side').value, shapeSize: num('shapeSize'),
+          nudge: num('nudge'), outline: $('outline').checked,
         });
         const { min, max } = result.shape.bounds();
         const w = max[0] - min[0], h = max[1] - min[1];
@@ -56,7 +58,7 @@ async function start() {
     URL.revokeObjectURL(link.href);
   }
  
-  document.querySelectorAll('aside input, textarea').forEach(el => el.addEventListener('change', update));
+  document.querySelectorAll('aside input, textarea, select').forEach(el => el.addEventListener('change', update));
   $('font').addEventListener('change', async () => {
     const file = $('font').files?.[0];
     if (!file) return;

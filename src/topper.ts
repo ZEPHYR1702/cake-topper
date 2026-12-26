@@ -7,6 +7,7 @@ type Ring = Vec[];
 export interface Options {
   text: string; width: number; bold: number; spacing: number;
   overlap: number; stagger: number; stick: number; offset: number;
+  shape: string; side: string; shapeSize: number; nudge: number; outline: boolean;
 }
  
 const SIZE = 100;       // working font size before scaling to mm
@@ -127,6 +128,51 @@ function tuckUnder(above: CrossSection, line: CrossSection, overlap: number) {
   return line.translate([0, start]); // they never meet: connect() adds a bridge
 }
  
+// A decorative shape centred on 0,0, scaled to the wanted width
+function makeShape({ CrossSection }: ManifoldToplevel, o: Options) {
+  const loop = (f: (t: number) => Vec, n = 120) => CrossSection.ofPolygons(
+    [Array.from({ length: n }, (_, i) => f((i / n) * 2 * Math.PI))], 'NonZero');
+  const polar = (r: number, t: number): Vec => [r * Math.sin(t), r * Math.cos(t)];
+  let s: CrossSection;
+  if (o.shape === 'heart') s = loop(t => [16 * Math.sin(t) ** 3,
+    13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)]);
+  else if (o.shape === 'star') s = loop(t => polar(Math.round(t / (Math.PI / 5)) % 2 ? 0.45 : 1, t), 10);
+  else if (o.shape === 'flower') s = loop(t => polar(0.65 + 0.35 * Math.abs(Math.sin(2.5 * t)), t));
+  else s = CrossSection.circle(1, 96).subtract(CrossSection.circle(0.85, 96).translate([0.45, 0.2]));
+  const b = s.bounds();
+  s = s.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2])
+    .scale(o.shapeSize / (b.max[0] - b.min[0]));
+  return o.outline ? s.subtract(s.offset(-2.5, 'Round', 2, 24)) : s;
+}
+ 
+// Push a piece toward the text until the two overlap enough to hold
+function slideIn(target: CrossSection, piece: CrossSection, [ux, uy]: Vec) {
+  for (let d = 0; d < 60; d += 0.25) {
+    const moved = piece.translate([ux * d, uy * d]);
+    const hit = target.intersect(moved);
+    const area = hit.area();
+    hit.delete();
+    if (area >= 6) return moved;
+    moved.delete();
+  }
+  return piece; // no contact: connect() adds a bridge
+}
+ 
+function decorate(wasm: ManifoldToplevel, text: CrossSection, first: CrossSection, o: Options) {
+  if (o.shape === 'none') return [];
+  const piece = makeShape(wasm, o);
+  const t = text.bounds(), f = first.bounds(), p = piece.bounds();
+  const w = p.max[0], h = p.max[1];
+  const y = f.max[1] - h + o.nudge;
+  return (o.side === 'both' ? ['left', 'right'] : [o.side]).map(side => {
+    if (side === 'top')
+      return slideIn(text, piece.translate([(t.min[0] + t.max[0]) / 2 + o.nudge, t.max[1] + h]), [0, -1]);
+    return side === 'left'
+      ? slideIn(text, piece.translate([f.min[0] - w, y]), [1, 0])
+      : slideIn(text, piece.translate([f.max[0] + w, y]), [-1, 0]);
+  });
+}
+ 
 export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
   const { CrossSection } = wasm;
   const lines = layout(font, o);
@@ -135,6 +181,7 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
   const k = o.width / (Math.max(...xs) - Math.min(...xs));
   let joined = 0;
   let text: CrossSection | undefined;
+  let first: CrossSection | undefined;
   for (const [row, glyphs] of lines.entries()) {
     const raw = CrossSection.union(glyphs.map(g => CrossSection.ofPolygons(
       g.map(r => r.map(([x, y]): Vec => [x * k, y * k])), 'NonZero')))
@@ -143,6 +190,7 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
     const own = connect(wasm, raw); // dots and loose letters stay with their own line
     joined += own.joined;
     const line = own.shape.translate([(row % 2 ? 0.5 : -0.5) * o.stagger, 0]);
+    first ??= line;
     text = text ? text.add(tuckUnder(text, line, o.overlap)) : line;
   }
   const shape = text!;
@@ -157,7 +205,8 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
   const stick = CrossSection.ofPolygons(
     [[[l, top], [l, end + 10], [cx, end], [r, end + 10], [r, top]]], 'NonZero');
  
-  const done = connect(wasm, shape.add(stick));
+  const decor = decorate(wasm, shape, first!, o);
+  const done = connect(wasm, CrossSection.union([shape, stick, ...decor]));
   return { shape: done.shape, joined: joined + done.joined };
 }
  
