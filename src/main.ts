@@ -1,19 +1,30 @@
+import '@fontsource/pacifico';
 import Module from 'manifold-3d';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import { parse, type Font } from 'opentype.js';
 import defaultFont from '@fontsource/pacifico/files/pacifico-latin-400-normal.woff?url';
 import { buildTopper } from './topper';
- 
+
 const $ = <T extends Element = HTMLInputElement>(id: string) => document.getElementById(id) as unknown as T;
 const num = (id: string) => Number($(id).value);
 const status = $<HTMLOutputElement>('status');
- 
+
+// side view of a cake, drawn over the lower part of the stick
+function cake(x: number, y: number, w: number) {
+  const n = Math.round(w / 16), step = w / n;
+  let icing = `M${x} ${y}h${w}v12`;
+  for (let i = n; i > 0; i--) icing += `q${-step / 2} ${i % 3 ? 10 : 20} ${-step} 0`;
+  return `<rect class="sponge" x="${x}" y="${y}" width="${w}" height="50" rx="4"/>`
+    + `<path class="icing" d="${icing}Z"/>`
+    + `<rect class="plate" x="${x - 8}" y="${y + 50}" width="${w + 16}" height="4" rx="2"/>`;
+}
+
 async function start() {
   const wasm = await Module({ locateFile: () => wasmUrl });
   wasm.setup();
   let font: Font = parse(await (await fetch(defaultFont)).arrayBuffer());
   let result: ReturnType<typeof buildTopper> | undefined;
- 
+
   function update() {
     status.value = 'Working…';
     setTimeout(() => {
@@ -30,8 +41,10 @@ async function start() {
         const d = result.shape.toPolygons()
           .map(r => 'M' + r.map(([x, y]) => `${x} ${-y}`).join('L') + 'Z').join('');
         const svg = $<SVGSVGElement>('preview');
-        svg.setAttribute('viewBox', `${min[0] - 5} ${-max[1] - 5} ${w + 10} ${h + 10}`);
-        svg.innerHTML = `<path fill-rule="evenodd" d="${d}"/>`;
+        const sink = Math.min(35, num('stick') * 0.5); // part of the stick inside the cake
+        const cw = Math.max(w + 30, 170), cl = (min[0] + max[0] - cw) / 2, top = sink * -1 - min[1];
+        svg.setAttribute('viewBox', `${cl - 14} ${-max[1] - 10} ${cw + 28} ${top + max[1] + 70}`);
+        svg.innerHTML = `<path class="topper" fill-rule="evenodd" d="${d}"/>` + cake(cl, top, cw);
         status.value = `One piece, ${w.toFixed(0)} × ${h.toFixed(0)} mm. Joined ${result.joined} loose part(s).`;
       } catch (e) {
         result = undefined;
@@ -39,7 +52,7 @@ async function start() {
       }
     }, 20);
   }
- 
+
   // One size box per non-empty line, keeping values already typed
   function syncSizes() {
     const box = $<HTMLDivElement>('sizes');
@@ -56,7 +69,7 @@ async function start() {
       return label;
     }));
   }
- 
+
   function download() {
     if (!result) return;
     const mesh = result.shape.extrude(num('thick')).getMesh();
@@ -75,7 +88,7 @@ async function start() {
     link.click();
     URL.revokeObjectURL(link.href);
   }
- 
+
   $('text').addEventListener('change', syncSizes);
   document.querySelector('aside')!.addEventListener('change', update);
   syncSizes();
@@ -88,6 +101,5 @@ async function start() {
   $('download').addEventListener('click', download);
   update();
 }
- 
+
 start().catch(e => { status.value = String(e); });
- 
