@@ -3,7 +3,7 @@ import Module from 'manifold-3d';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import { parse, type Font } from 'opentype.js';
 import defaultFont from '@fontsource/pacifico/files/pacifico-latin-400-normal.woff?url';
-import { buildTopper } from './topper';
+import { buildTopper, trackMemory } from './topper';
 
 const $ = <T extends Element = HTMLInputElement>(id: string) => document.getElementById(id) as unknown as T;
 const num = (id: string) => Number($(id).value);
@@ -22,19 +22,25 @@ function cake(x: number, y: number, w: number) {
 async function start() {
   const wasm = await Module({ locateFile: () => wasmUrl });
   wasm.setup();
+  const sweep = trackMemory(wasm);
+  let timer = 0;
   let font: Font = parse(await (await fetch(defaultFont)).arrayBuffer());
   let result: ReturnType<typeof buildTopper> | undefined;
 
   function update() {
+    clearTimeout(timer);
+    // a number box is empty while it is being retyped: wait for the value
+    if ([...document.querySelectorAll<HTMLInputElement>('aside input[type=number]')].some(i => !i.value)) return;
     status.value = 'Working…';
-    setTimeout(() => {
+    timer = window.setTimeout(() => {
       try {
         result = buildTopper(wasm, font, {
-          text: $('text').value, width: num('width'), bold: num('bold'),
+          text: $('text').value, width: Math.max(40, num('width')), bold: num('bold'),
           spacing: num('spacing'), overlap: num('overlap'), stagger: num('stagger'), stick: num('stick'), offset: num('offset'),
-          shape: $('shape').value, side: $('side').value, shapeSize: num('shapeSize'),
+          shape: $('shape').value, side: $('side').value, shapeSize: Math.max(8, num('shapeSize')),
           nudge: num('nudge'), outline: $('outline').checked,
-          sizes: [...document.querySelectorAll<HTMLInputElement>('#sizes input')].map(i => Number(i.value)),
+          sizes: [...document.querySelectorAll<HTMLInputElement>('#sizes input')].filter((_, i) => $('text').value.split('\n')[i]?.trim())
+            .map(i => Math.max(20, Number(i.value))),
         });
         const { min, max } = result.shape.bounds();
         const w = max[0] - min[0], h = max[1] - min[1];
@@ -49,15 +55,17 @@ async function start() {
       } catch (e) {
         result = undefined;
         status.value = (e as Error).message;
+      } finally {
+        sweep(result?.shape);
       }
-    }, 20);
+    }, 250);
   }
 
   // One size box per non-empty line, keeping values already typed
   function syncSizes() {
     const box = $<HTMLDivElement>('sizes');
     const old = [...box.querySelectorAll('input')].map(i => i.value);
-    box.replaceChildren(...$('text').value.split('\n').filter(l => l.trim()).map((line, i) => {
+    box.replaceChildren(...$('text').value.split('\n').map((line, i) => {
       const label = document.createElement('label');
       label.textContent = `Size of “${line.trim()}” (%)`;
       const input = document.createElement('input');
@@ -66,6 +74,7 @@ async function start() {
       input.step = '5';
       input.value = old[i] ?? '100';
       label.append(input);
+      label.style.display = line.trim() ? '' : 'none';
       return label;
     }));
   }
@@ -89,8 +98,8 @@ async function start() {
     URL.revokeObjectURL(link.href);
   }
 
-  $('text').addEventListener('change', syncSizes);
-  document.querySelector('aside')!.addEventListener('change', update);
+  $('text').addEventListener('input', syncSizes);
+  document.querySelector('aside')!.addEventListener('input', update);
   syncSizes();
   $('font').addEventListener('change', async () => {
     const file = $('font').files?.[0];

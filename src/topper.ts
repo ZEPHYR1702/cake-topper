@@ -1,22 +1,22 @@
 import type { Font } from 'opentype.js';
 import type { CrossSection, ManifoldToplevel } from 'manifold-3d';
- 
+
 type Vec = [number, number];
 type Ring = Vec[];
- 
+
 export interface Options {
   text: string; width: number; bold: number; spacing: number;
   overlap: number; stagger: number; stick: number; offset: number;
   shape: string; side: string; shapeSize: number; nudge: number; outline: boolean;
   sizes: number[]; // % per line
 }
- 
+
 const SIZE = 100;       // working font size before scaling to mm
 const OVERLAP = 1;      // mm that joined parts sink into each other
 const SNAP = 4;         // gaps up to this (mm): slide the part; larger: add a bridge
 const BRIDGE = 2;       // bridge width, mm
 const STICK = 5;        // stick width, mm
- 
+
 // One glyph outline -> polygon rings (font y points down, so flip it)
 function glyphRings(font: Font, ch: string, x: number, y: number): Ring[] {
   const rings: Ring[] = [];
@@ -44,7 +44,7 @@ function glyphRings(font: Font, ch: string, x: number, y: number): Ring[] {
   close();
   return rings;
 }
- 
+
 // lines -> glyphs -> rings, every line centred on x = 0
 function layout(font: Font, o: Options): Ring[][][] {
   const scale = SIZE / font.unitsPerEm;
@@ -62,7 +62,7 @@ function layout(font: Font, o: Options): Ring[][][] {
     return placed.map(p => glyphRings(font, p.ch, p.x - x / 2, 0)).filter(r => r.length);
   }).filter(line => line.length);
 }
- 
+
 // Closest pair of points between two shapes
 function closest(a: Ring[], b: Ring[]) {
   let best = Infinity, p: Vec = [0, 0], q: Vec = [0, 0];
@@ -80,7 +80,7 @@ function closest(a: Ring[], b: Ring[]) {
   scan(b, a, true);
   return { d: Math.sqrt(best), p, q };
 }
- 
+
 // Keep attaching loose islands to the biggest part until only one piece is left
 function connect({ CrossSection }: ManifoldToplevel, shape: CrossSection) {
   let joined = 0;
@@ -113,7 +113,7 @@ function connect({ CrossSection }: ManifoldToplevel, shape: CrossSection) {
   }
   throw new Error('Could not join every part. Try tighter spacing.');
 }
- 
+
 // Raise a line from below until it bites into the text above it
 function tuckUnder(above: CrossSection, line: CrossSection, overlap: number) {
   const a = above.bounds(), b = line.bounds();
@@ -128,7 +128,7 @@ function tuckUnder(above: CrossSection, line: CrossSection, overlap: number) {
   }
   return line.translate([0, start]); // they never meet: connect() adds a bridge
 }
- 
+
 // A decorative shape centred on 0,0, scaled to the wanted width
 function makeShape({ CrossSection }: ManifoldToplevel, o: Options) {
   const loop = (f: (t: number) => Vec, n = 120) => CrossSection.ofPolygons(
@@ -145,7 +145,7 @@ function makeShape({ CrossSection }: ManifoldToplevel, o: Options) {
     .scale(o.shapeSize / (b.max[0] - b.min[0]));
   return o.outline ? s.subtract(s.offset(-2.5, 'Round', 2, 24)) : s;
 }
- 
+
 // Push a piece toward the text until the two overlap enough to hold
 function slideIn(target: CrossSection, piece: CrossSection, [ux, uy]: Vec) {
   for (let d = 0; d < 60; d += 0.25) {
@@ -158,7 +158,7 @@ function slideIn(target: CrossSection, piece: CrossSection, [ux, uy]: Vec) {
   }
   return piece; // no contact: connect() adds a bridge
 }
- 
+
 function decorate(wasm: ManifoldToplevel, text: CrossSection, first: CrossSection, o: Options) {
   if (o.shape === 'none') return [];
   const piece = makeShape(wasm, o);
@@ -173,7 +173,7 @@ function decorate(wasm: ManifoldToplevel, text: CrossSection, first: CrossSectio
       : slideIn(text, piece.translate([f.max[0] + w, y]), [-1, 0]);
   });
 }
- 
+
 export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
   const { CrossSection } = wasm;
   const lines = layout(font, o);
@@ -196,7 +196,7 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
     text = text ? text.add(tuckUnder(text, line, o.overlap)) : line;
   }
   const shape = text!;
- 
+
   const b = shape.bounds();
   const cx = (b.min[0] + b.max[0]) / 2 + o.offset;
   const l = cx - STICK / 2, r = cx + STICK / 2;
@@ -216,8 +216,30 @@ export function buildTopper(wasm: ManifoldToplevel, font: Font, o: Options) {
     stick.delete();
     stick = stickTo(top += 0.5);
   }
- 
+
   const decor = decorate(wasm, shape, first!, o);
   const done = connect(wasm, CrossSection.union([shape, stick, ...decor]));
   return { shape: done.shape, joined: joined + done.joined };
+}
+
+// Manifold objects live in WASM memory and are never garbage-collected, so record and free them
+export function trackMemory({ CrossSection: CS }: ManifoldToplevel) {
+  const made = new Set<CrossSection>();
+  const wrap = (target: any, names: string[]) => names.forEach(name => {
+    const original = target[name];
+    target[name] = function (this: unknown, ...args: unknown[]) {
+      const out = original.apply(this, args);
+      for (const o of [out].flat()) made.add(o);
+      return out;
+    };
+  });
+  wrap(CS, ['union', 'ofPolygons', 'circle']);
+  wrap(CS.prototype, ['add', 'subtract', 'intersect', 'offset', 'simplify', 'translate', 'scale', 'decompose']);
+  return (keep?: CrossSection) => {
+    for (const o of made) {
+      if (o === keep) continue;
+      try { o.delete(); } catch { /* already freed */ }
+      made.delete(o);
+    }
+  };
 }
